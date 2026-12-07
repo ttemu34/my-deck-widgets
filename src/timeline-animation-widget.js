@@ -35,7 +35,8 @@
 //   durationSec, specs, time, pause/play/renderAt/setView). The exporter pauses
 //   autoplay and paints exact frames through it.
 // It calls setTime(t) on each chart in window.__mapCharts (ChartWidget) and setText on
-// window.__mapClock (ClockWidget) as the clock moves.
+// window.__mapClock (ClockWidget) as the clock moves; with charts on the page, the playback bar has a
+// chart button that opens and closes them.
 // It reads window.__camPreview / __camPreviewOn / __camPanel when the Camera
 // panel (CameraPanelWidget) is on the page.
 
@@ -1443,6 +1444,14 @@ function createTimeline(deck, props) {
     if (CONTROLS.show_camera) {
       button('🎥', 'Camera: design and preview the video camera', function () {
         if (window.__camPanel) window.__camPanel.toggle();
+      });
+    }
+    // A chart on the map (ChartWidget): a pop-up, opened and closed here, all the map's charts together.
+    const charts = window.__mapCharts || [];
+    if (charts.length) {
+      button('📈', 'Chart: open or close it', function () {
+        const open = !charts.some(function (ch) { return ch.isOpen(); });
+        charts.forEach(function (ch) { ch.setOpen(open); });
       });
     }
     if (CONTROLS.show_speed) {

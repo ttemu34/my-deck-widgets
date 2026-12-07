@@ -2,6 +2,11 @@
 // playback: TimelineAnimationWidget calls setTime(t) on every chart in window.__mapCharts as its clock
 // moves (and the video exporter's frames go through the same clock, so the video shows it too).
 //
+// A pop-up, as the Camera panel: the playback bar's chart button (📈) opens and closes it (setOpen /
+// isOpen), and so does its ✕. Closed, it takes no room in its corner. It opens with the map when `open`
+// is set; in the video (a headless browser) it is always open, the video's own overlays deciding whether
+// it shows.
+//
 // Generic: any series of values on the shared clock. draw_animated_map makes one from a raster series'
 // values (the area's mean NDVI per 16 days, rainfall per month...), but nothing here knows about rasters.
 //
@@ -13,6 +18,7 @@
 //   title:  above the chart, e.g. "Rainfall (mm)"; the value at the current time is shown beside it.
 //   chartStyle: 'marker': the whole series, with a dashed line at the current time;
 //           'grow': the line drawn up to the current time.
+//   open:   open when the map opens (else from the playback bar's chart button).
 //   placement: a corner of the map, as deck's other widgets. Where the playback bar (#timeline-controls,
 //            across the middle of the bottom or top) would cover the chart, on a narrow map, the chart moves
 //            up (or down) clear of it; on a wide map, or in the video (no bar), it stays in the corner.
@@ -66,6 +72,9 @@ export class ChartWidget extends Widget {
     if (props && props.placement) this.placement = props.placement;
     this._t = 0;
     this._root = null;
+    // The video exporter (headless) shows it whenever the video's chart overlay is on.
+    this._headless = typeof navigator !== 'undefined' && !!navigator.webdriver;
+    this._open = this._headless || !!this.props.open;
     this._parts = null;
     this._prepare();
   }
@@ -115,6 +124,14 @@ export class ChartWidget extends Widget {
     if (this._onResize) window.removeEventListener('resize', this._onResize);
     this._root = null;
     this._parts = null;
+  }
+
+  isOpen() { return this._open; }
+
+  setOpen(open) {
+    this._open = !!open;
+    if (this._root) this._root.style.display = this._open ? '' : 'none';
+    if (this._open) { this._placed = false; this._update(); }
   }
 
   // The timeline's current time (seconds since its start).
@@ -190,12 +207,17 @@ export class ChartWidget extends Widget {
       '<div class="map-chart" style="' + MENU_SURFACE + 'padding:8px 10px 6px;font:' + FONT +
       ';pointer-events:auto;">' +
       '<div style="display:flex;justify-content:space-between;gap:12px;font-weight:600;margin-bottom:2px;">' +
-      '<span>' + escapeHtml(this.props.title || '') + '</span><span data-role="value" ' +
-      'style="font-variant-numeric:tabular-nums;"></span></div>' +
+      '<span style="flex:1;">' + escapeHtml(this.props.title || '') + '</span><span data-role="value" ' +
+      'style="font-variant-numeric:tabular-nums;"></span>' +
+      // No close button in the video, where nothing can be clicked.
+      (this._headless ? '' : '<button data-role="close" title="Close" style="background:none;border:0;' +
+        'color:inherit;cursor:pointer;font-size:13px;line-height:1;padding:0 0 0 4px;">✕</button>') + '</div>' +
       '<svg width="' + W + '" height="' + H + '" viewBox="0 0 ' + W + ' ' + H + '" style="display:block;font:' + FONT +
       ';overflow:visible;">' + ticks + xl + lines +
       '<line data-role="marker" y1="' + PAD.top + '" y2="' + (H - PAD.bottom) + '" stroke="currentColor" ' +
       'stroke-opacity="0.8" stroke-dasharray="3 3"' + (grow ? ' style="display:none"' : '') + '/></svg>' + names + '</div>';
+    const close = root.querySelector('[data-role="close"]');
+    if (close) close.addEventListener('click', function () { self.setOpen(false); });
     this._parts = {
       box: root.querySelector('.map-chart'),
       value: root.querySelector('[data-role="value"]'),
@@ -248,6 +270,7 @@ export class ChartWidget extends Widget {
 
   onRenderHTML(rootElement) {
     if (this._root !== rootElement) { this._root = rootElement; this._parts = null; }
+    rootElement.style.display = this._open ? '' : 'none';
     this._update();
   }
 }
@@ -260,5 +283,6 @@ ChartWidget.defaultProps = {
   domain: null,
   labels: [],
   title: '',
-  chartStyle: 'marker'
+  chartStyle: 'marker',
+  open: false
 };
