@@ -19,7 +19,10 @@
 // bitmap overlays) and 'window' layers with `onTerrain`.
 //
 // Also: sun lighting that follows the data's real time, auto-rotate, and a playback
-// bar (PlaybackControls). Every time is in seconds on the shared timeline, which
+// bar (PlaybackControls). With `steps` ({ starts, labels }: e.g. a raster series' periods) the
+// playback goes one step at a time: each step gets an equal share of it, the clock shows the step's
+// label ("Mar 2024") instead of a time of day, and the slider moves step by step. Charts on the page
+// (ChartWidget, window.__mapCharts) follow the clock. Every time is in seconds on the shared timeline, which
 // starts at 0; `t0` is that 0 in epoch seconds (for the clock label and the sun).
 //
 // The widget renders no UI of its own in its placement corner: the playback bar
@@ -31,6 +34,8 @@
 // - window.__tripsAnim: deterministic render bridge (ready, headReady, span,
 //   durationSec, specs, time, pause/play/renderAt/setView). The exporter pauses
 //   autoplay and paints exact frames through it.
+// It calls setTime(t) on each chart in window.__mapCharts (ChartWidget) and setText on
+// window.__mapClock (ClockWidget) as the clock moves.
 // It reads window.__camPreview / __camPreviewOn / __camPanel when the Camera
 // panel (CameraPanelWidget) is on the page.
 
@@ -94,8 +99,31 @@ TimelineAnimationWidget.defaultProps = {
   easeS: 0,              // seconds to ease playback speed changes (interactive only)
   followSmoothingS: 0,   // seconds for the camera to catch up with a followed marker; 0 = locked on
   fitView: null,         // { padding, maxZoom }: open framed on the animated tracks at the map's size
+  steps: null,           // { starts, labels }: play one step at a time (see buildSteps); null = continuous
   controls: { visible: false }  // PlaybackControls, snake_case keys as dumped by pydantic
 };
+
+// Stepped playback: the timeline cut at `starts` (seconds on it, in order; e.g. the periods of a raster
+// series), each step given an equal share of the playback whatever its length (a 28-day February as long
+// as a 31-day March, a last 13-day MODIS window as long as a 16-day one). `labels` name the steps for the
+// clock. Time before the first step, if any, is a step of its own with no label (the clock shows the
+// time). -> { B: boundaries [0 ... maxTime], labels, n: steps }, or null for continuous playback.
+function buildSteps(steps, maxTime) {
+  if (!steps || !Array.isArray(steps.starts) || !steps.starts.length || !(maxTime > 0)) return null;
+  const starts = steps.starts, names = steps.labels || [];
+  const B = [], labels = [];
+  for (let i = 0; i < starts.length; i++) {
+    const s = Math.max(0, Number(starts[i]));
+    if (!Number.isFinite(s) || s >= maxTime) break;
+    const label = names[i] == null ? null : String(names[i]);
+    if (!B.length && s > 0) { B.push(0); labels.push(null); }
+    if (B.length && s <= B[B.length - 1]) { labels[labels.length - 1] = label; continue; }   // same start: the later one
+    B.push(s); labels.push(label);
+  }
+  if (!B.length) return null;
+  B.push(maxTime);
+  return { B: B, labels: labels, n: B.length - 1 };
+}
 
 function createTimeline(deck, props) {
   const LAYER_SPECS     = props.layerSpecs;
@@ -109,6 +137,7 @@ function createTimeline(deck, props) {
   const PACING          = props.pacing || TimelineAnimationWidget.defaultProps.pacing;
   const EASE_S          = props.easeS || 0;
   const FOLLOW_S        = props.followSmoothingS || 0;
+  const STEPS           = buildSteps(props.steps, props.maxTime);   // null: continuous playback
   const CPU_FILTER_LAYERS = ['HexagonLayer'];            // aggregation layers: filter rows, not on the GPU
   // The comet's speed colours, slow -> fast (blue, teal, yellow, orange, red).
   const SPEED_RAMP = [[45, 95, 220], [40, 185, 200], [250, 220, 70], [245, 125, 40], [215, 40, 40]];
@@ -332,6 +361,7 @@ function createTimeline(deck, props) {
 
   function buildPacing() {
     pace = null;
+    if (STEPS) return;                                    // stepped playback sets its own pace
     if (!PACING.adaptive || !(maxTime > 0) || !(PACING.maxSpeedup > 1)) return;
     const N = 2048, bw = maxTime / N, act = new Float64Array(N);
     let any = false;
@@ -362,13 +392,29 @@ function createTimeline(deck, props) {
     pace = { N: N, bw: bw, cum: cum, total: cum[N] };
   }
 
+  // The step holding time t (stepped playback).
+  function stepAt(t) {
+    const B = STEPS.B;
+    let lo = 0, hi = STEPS.n - 1;                         // last step i with B[i] <= t
+    while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (B[mid] <= t) lo = mid; else hi = mid - 1; }
+    return lo;
+  }
+
   function progressAt(t) {
+    if (STEPS) {
+      const i = stepAt(t), B = STEPS.B;
+      return clamp01((i + clamp01((t - B[i]) / (B[i + 1] - B[i]))) / STEPS.n);
+    }
     if (!pace) return clamp01(t / maxTime);
     const x = Math.max(0, Math.min(pace.N, t / pace.bw)), b = Math.min(pace.N - 1, Math.floor(x));
     return (pace.cum[b] + (x - b) * (pace.cum[b + 1] - pace.cum[b])) / pace.total;
   }
 
   function timeAt(p) {
+    if (STEPS) {
+      const x = clamp01(p) * STEPS.n, i = Math.min(STEPS.n - 1, Math.floor(x)), B = STEPS.B;
+      return B[i] + (x - i) * (B[i + 1] - B[i]);
+    }
     if (!pace) return clamp01(p) * maxTime;
     const c = clamp01(p) * pace.total, cum = pace.cum;
     let lo = 0, hi = pace.N - 1;                          // last bin b with cum[b] <= c
@@ -383,6 +429,7 @@ function createTimeline(deck, props) {
   // is set in seconds of playback (marker turning, sun smoothing, 3D-model walk cycles) is in video seconds.
   let rateScale = 1;
   function dataRate(t) {
+    if (STEPS) { const i = stepAt(t); return rateScale * (STEPS.B[i + 1] - STEPS.B[i]) * STEPS.n / durationSec; }
     if (!pace) return rateScale * maxTime / durationSec;
     const b = Math.max(0, Math.min(pace.N - 1, Math.floor(t / pace.bw)));
     return rateScale * pace.total * pace.bw / (durationSec * (pace.cum[b + 1] - pace.cum[b]));
@@ -1287,6 +1334,15 @@ function createTimeline(deck, props) {
     return h >= 48 ? (h / 24).toFixed(1) + ' d' : h.toFixed(1) + ' h';
   }
 
+  // The clock's text at t: the step's label with stepped playback ("Mar 2024"), else the data time.
+  function clockText(t) {
+    if (STEPS) {
+      const label = STEPS.labels[stepAt(t)];
+      if (label != null) return label;
+    }
+    return formatTime(t);
+  }
+
   // Play / pause. A pause eases the speed down to a stop over EASE_S (interactive); `hard` stops at
   // once (the end of the clip, the exporter).
   function setPlaying(on, hard) {
@@ -1314,16 +1370,19 @@ function createTimeline(deck, props) {
 
   function updateControls() {
     // The data's date and time: a clock in a corner of the map (ClockWidget), not on the bar.
-    if (CONTROLS.show_time && window.__mapClock) window.__mapClock.setText(formatTime(currentTime));
+    if (CONTROLS.show_time && window.__mapClock) window.__mapClock.setText(clockText(currentTime));
+    (window.__mapCharts || []).forEach(function (c) { c.setTime(currentTime); });
     if (!controls) return;
     if (controls.play) {
       const playing = isPlaying && !pausing;
       controls.play.textContent = playing ? '❚❚' : '▶';
       controls.play.title = playing ? 'Pause' : 'Play';
     }
-    if (controls.slider && document.activeElement !== controls.slider) controls.slider.value = currentTime;
+    if (controls.slider && document.activeElement !== controls.slider) {
+      controls.slider.value = STEPS ? stepAt(currentTime) : currentTime;
+    }
     if (controls.label) {   // the data time on the bar: pages drawn before the map clock only
-      controls.label.textContent = loadingMap && !autoplayOff ? 'Loading map…' : formatTime(currentTime);
+      controls.label.textContent = loadingMap && !autoplayOff ? 'Loading map…' : clockText(currentTime);
     }
     if (controls.clock) {   // playback position / total length, at the current speed
       const total = durationSec / playbackRate;
@@ -1364,10 +1423,12 @@ function createTimeline(deck, props) {
     }
     if (CONTROLS.show_scrubber) {
       const slider = document.createElement('input');
-      slider.type = 'range'; slider.min = 0; slider.max = maxTime; slider.step = maxTime / 1000;
+      slider.type = 'range'; slider.min = 0;
+      if (STEPS) { slider.max = STEPS.n - 1; slider.step = 1; }   // one notch per step, at its start
+      else { slider.max = maxTime; slider.step = maxTime / 1000; }
       slider.style.cssText = 'flex:1;min-width:60px;accent-color:#fff;';
       slider.addEventListener('input', function () {
-        seekTo(Number(slider.value)); lastTickTs = null; redraw();
+        seekTo(STEPS ? STEPS.B[Number(slider.value)] : Number(slider.value)); lastTickTs = null; redraw();
       });
       root.appendChild(slider);
       c.slider = slider;
@@ -1864,8 +1925,11 @@ function createTimeline(deck, props) {
     play()  { setPlaying(true); },
     // The base map, every layer's tiles and the network are settled (see waitForMap).
     mapLoaded() { return layersLoaded() && baseMapLoaded(); },
-    // The data time at t as the playback bar shows it (date-time at the UTC offset, or elapsed).
-    formatTime(t) { return formatTime(t); },
+    // The data time at t as the map's clock shows it (date-time at the UTC offset, elapsed, or the step's
+    // label with stepped playback).
+    formatTime(t) { return clockText(t); },
+    // The steps' boundaries on the timeline (stepped playback), or null.
+    get steps() { return STEPS ? STEPS.B.slice() : null; },
     // Marker labels on or off (the exporter's video overlays).
     setLabels(on) { labelsOn = !!on; redraw(); },
     // The view fitting box [w, s, e, n] at a size, pitch and bearing (see fitBoundsView).

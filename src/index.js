@@ -7,6 +7,7 @@ export { AnimationWidget } from './animation-widget';
 export { TimelineAnimationWidget } from './timeline-animation-widget';
 export { CameraPanelWidget } from './camera-panel-widget';
 export { ClockWidget } from './clock-widget';
+export { ChartWidget } from './chart-widget';
 export { DrapedTileLayer } from './draped-tile-layer';
 
 // Not a layer/widget: installs window.__cam, the video camera that render_animation and the
