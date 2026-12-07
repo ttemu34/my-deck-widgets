@@ -135,7 +135,8 @@ export class ChartWidget extends Widget {
   setOpen(open) {
     this._open = !!open;
     if (this._root) this._root.style.display = this._open ? '' : 'none';
-    if (this._open) { this._placed = false; this._update(); }
+    // Every chart finds its place again: one opening or closing moves the ones stacked beyond it.
+    (window.__mapCharts || [this]).forEach(function (c) { c._placed = false; c._update(); });
   }
 
   // The timeline's current time (seconds since its start).
@@ -253,11 +254,19 @@ export class ChartWidget extends Widget {
     const root = this._root;
     if (!root || !root.parentElement) return false;
     const vert = (this.placement || 'bottom-right').split('-')[0];
-    const others = Array.from(root.parentElement.children).some(function (el) {
-      return el !== root && el.offsetHeight > 0;
+    const siblings = Array.from(root.parentElement.children);
+    const others = siblings.some(function (el) {
+      return el !== root && !el.classList.contains('map-chart-widget') && el.offsetHeight > 0;
     });
-    root.style[vert === 'top' ? 'marginTop' : 'marginBottom'] = others ? CHART_GAP + 'px' : EDGE;
-    return this._clearBar();
+    // Charts earlier in the same corner: this one goes beyond them, so they stack instead of overlapping.
+    let stacked = 0;
+    for (const el of siblings) {
+      if (el === root) break;
+      if (el.classList.contains('map-chart-widget') && el.offsetHeight > 0) stacked += el.offsetHeight + CHART_GAP;
+    }
+    const base = others ? CHART_GAP + 'px' : EDGE;
+    root.style[vert === 'top' ? 'marginTop' : 'marginBottom'] = stacked ? 'calc(' + base + ' + ' + stacked + 'px)' : base;
+    return stacked ? true : this._clearBar();   // the lowest chart keeps clear of the bar; the rest stack on it
   }
 
   _update() {
