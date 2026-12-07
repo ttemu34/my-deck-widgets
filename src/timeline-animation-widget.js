@@ -21,7 +21,10 @@
 // Also: sun lighting that follows the data's real time, auto-rotate, and a playback
 // bar (PlaybackControls). With `steps` ({ starts, labels }: e.g. a raster series' periods) the
 // playback goes one step at a time: each step gets an equal share of it, the clock shows the step's
-// label ("Mar 2024") instead of a time of day, and the slider moves step by step. Charts on the page
+// label ("Mar 2024") instead of a time of day, and the slider moves step by step. With `periods`
+// ({ starts, ends, labels }: the same periods on a map whose tracks set the pace) the playback stays
+// continuous and the clock adds the current period's name to the time ("2024-04-10 10:03 UTC · 2024").
+// Charts on the page
 // (ChartWidget, window.__mapCharts) follow the clock. Every time is in seconds on the shared timeline, which
 // starts at 0; `t0` is that 0 in epoch seconds (for the clock label and the sun).
 //
@@ -101,6 +104,7 @@ TimelineAnimationWidget.defaultProps = {
   followSmoothingS: 0,   // seconds for the camera to catch up with a followed marker; 0 = locked on
   fitView: null,         // { padding, maxZoom }: open framed on the animated tracks at the map's size
   steps: null,           // { starts, labels }: play one step at a time (see buildSteps); null = continuous
+  periods: null,         // { starts, ends, labels }: named periods for the clock, playback unchanged
   controls: { visible: false }  // PlaybackControls, snake_case keys as dumped by pydantic
 };
 
@@ -126,6 +130,19 @@ function buildSteps(steps, maxTime) {
   return { B: B, labels: labels, n: B.length - 1 };
 }
 
+// Named periods for the clock (seconds on the timeline): -> [{ s, e, label }] in order, or null.
+function buildPeriods(periods) {
+  if (!periods || !Array.isArray(periods.starts) || !Array.isArray(periods.ends)) return null;
+  const out = [];
+  for (let i = 0; i < periods.starts.length; i++) {
+    const s = Number(periods.starts[i]), e = Number(periods.ends[i]);
+    const label = periods.labels && periods.labels[i] != null ? String(periods.labels[i]) : '';
+    if (Number.isFinite(s) && Number.isFinite(e) && e > s && label) out.push({ s: s, e: e, label: label });
+  }
+  out.sort(function (a, b) { return a.s - b.s; });
+  return out.length ? out : null;
+}
+
 function createTimeline(deck, props) {
   const LAYER_SPECS     = props.layerSpecs;
   const maxTime         = props.maxTime;
@@ -139,6 +156,7 @@ function createTimeline(deck, props) {
   const EASE_S          = props.easeS || 0;
   const FOLLOW_S        = props.followSmoothingS || 0;
   const STEPS           = buildSteps(props.steps, props.maxTime);   // null: continuous playback
+  const PERIODS         = STEPS ? null : buildPeriods(props.periods);  // names for the clock only
   const CPU_FILTER_LAYERS = ['HexagonLayer'];            // aggregation layers: filter rows, not on the GPU
   // The comet's speed colours, slow -> fast (blue, teal, yellow, orange, red).
   const SPEED_RAMP = [[45, 95, 220], [40, 185, 200], [250, 220, 70], [245, 125, 40], [215, 40, 40]];
@@ -1335,13 +1353,22 @@ function createTimeline(deck, props) {
     return h >= 48 ? (h / 24).toFixed(1) + ' d' : h.toFixed(1) + ' h';
   }
 
-  // The clock's text at t: the step's label with stepped playback ("Mar 2024"), else the data time.
+  // The name of the period at t (PERIODS), or null: the last one that has started and not ended.
+  function periodAt(t) {
+    let label = null;
+    for (let i = 0; i < PERIODS.length && PERIODS[i].s <= t; i++) if (t < PERIODS[i].e) label = PERIODS[i].label;
+    return label;
+  }
+
+  // The clock's text at t: the step's label with stepped playback ("Mar 2024"), else the data time,
+  // with the period's name after it when there are named periods ("2024-04-10 10:03 UTC · 2024").
   function clockText(t) {
     if (STEPS) {
       const label = STEPS.labels[stepAt(t)];
       if (label != null) return label;
     }
-    return formatTime(t);
+    const time = formatTime(t), period = PERIODS ? periodAt(t) : null;
+    return period == null ? time : time + ' · ' + period;
   }
 
   // Play / pause. A pause eases the speed down to a stop over EASE_S (interactive); `hard` stops at
