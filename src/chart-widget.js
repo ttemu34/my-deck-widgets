@@ -19,7 +19,8 @@
 //   chartStyle: 'marker': the whole series, with a dashed line at the current time;
 //           'grow': the line drawn up to the current time.
 //   open:   open when the map opens (else from the playback bar's chart button).
-//   placement: a corner of the map, as deck's other widgets. Where the playback bar (#timeline-controls,
+//   placement: a corner of the map, as deck's other widgets: beside the corner's others (above the legend),
+//            out of their flow, so they stay put when it opens and closes. Where the playback bar (#timeline-controls,
 //            across the middle of the bottom or top) would cover the chart, on a narrow map, the chart moves
 //            up (or down) clear of it; on a wide map, or in the video (no bar), it stays in the corner.
 
@@ -29,7 +30,10 @@ import { MENU_SURFACE } from './widget-theme';
 const W = 260, H = 132;                                  // chart area in px, axes and labels included
 const PAD = { left: 40, right: 10, top: 8, bottom: 22 };
 const FONT = '11px/1.2 system-ui,-apple-system,Segoe UI,sans-serif';
-const BAR_GAP = 8;                                       // px between the chart and the playback bar
+const BAR_GAP = 8;
+const CHART_GAP = 4;                                     // px between the chart and the widget below it
+const EDGE = 'var(--widget-margin, 12px)';               // deck's gap between its widgets and the map's edge
+const REPLACE_MS = 1000;                                 // how often to check its place again (see _place)                                       // px between the chart and the playback bar
 
 function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, function (c) {
@@ -242,10 +246,28 @@ export class ChartWidget extends Widget {
     return true;
   }
 
+  // Its place: CHART_GAP beyond the corner's other widgets (the legend: deck gives each its own margin), or
+  // EDGE from the map's edge when none shows (the video can hide the legend); then clear of the playback
+  // bar. Checked again every REPLACE_MS while it shows, as the legend can come or change after it.
+  _place() {
+    const root = this._root;
+    if (!root || !root.parentElement) return false;
+    const vert = (this.placement || 'bottom-right').split('-')[0];
+    const others = Array.from(root.parentElement.children).some(function (el) {
+      return el !== root && el.offsetHeight > 0;
+    });
+    root.style[vert === 'top' ? 'marginTop' : 'marginBottom'] = others ? CHART_GAP + 'px' : EDGE;
+    return this._clearBar();
+  }
+
   _update() {
     if (!this._root) return;
     if (!this._parts) { this._build(this._root); this._placed = false; }
-    if (!this._placed) this._placed = this._clearBar();
+    const now = Date.now();
+    if (this._open && (!this._placed || now - (this._placedAt || 0) > REPLACE_MS)) {
+      this._placed = this._place();
+      this._placedAt = now;
+    }
     const self = this, t = this._t, P = this._parts, grow = this.props.chartStyle === 'grow';
     if (grow) {
       this._series.forEach(function (s, k) {
@@ -270,6 +292,14 @@ export class ChartWidget extends Widget {
 
   onRenderHTML(rootElement) {
     if (this._root !== rootElement) { this._root = rootElement; this._parts = null; }
+    // Out of the corner's flow, just beyond the corner's other widgets (above the legend in a bottom corner,
+    // below the buttons in a top one), so opening and closing it never moves them, as the map clock.
+    const [vert, horiz] = (this.placement || 'bottom-right').split('-');
+    Object.assign(rootElement.style, {
+      position: 'absolute', top: '', bottom: '', left: '', right: '', margin: '0', zIndex: '1',
+    });
+    rootElement.style[vert === 'top' ? 'top' : 'bottom'] = '100%';
+    rootElement.style[horiz === 'left' ? 'left' : 'right'] = EDGE;   // in line with the corner's widgets
     rootElement.style.display = this._open ? '' : 'none';
     this._update();
   }
